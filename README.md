@@ -53,9 +53,9 @@ http://localhost:8080
 
 ## Gradle Modules
 
-Gradle includes five modules in `settings.gradle.kts`:
+The five Gradle modules live under `modules/` and are registered in `settings.gradle.kts`:
 
-- `core` — domain models, shared DTOs, configuration, and product-catalog access.
+- `domain` — domain models, shared DTOs, configuration, and product-catalog access.
 - `repository` — repository interfaces and in-memory/PostgreSQL implementations.
 - `services` — business use cases and payment, shipping, email, and PDF integrations.
 - `http` — HTTP server primitives, routes, and request handlers.
