@@ -7,5 +7,7 @@ services:
     envVars:
       - key: APP_MODE
         value: online
+      - key: FEDEX_MODE
+        value: PRODUCTION
       - key: PORT
         value: 8080

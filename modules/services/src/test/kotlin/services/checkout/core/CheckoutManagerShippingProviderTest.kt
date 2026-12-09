@@ -55,6 +55,7 @@
     import shipment.core.ShipmentProviderType
     import domain.shipment.ShipmentQuote
 
+
     class CheckoutManagerShippingProviderTest {
         @Test
         fun `MC44 one box domestic checkout builds a parcel and reaches payment`() {
