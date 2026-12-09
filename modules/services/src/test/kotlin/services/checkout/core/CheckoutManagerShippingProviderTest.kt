@@ -3,14 +3,11 @@
     import PaymentProviderResolver
 
     import db.offline.InMemoryShoppingCartRepository
-    import db.offline.InMemoryOrderRepository
     import domain.cart.ShoppingCart
     import domain.client.ClientContact
     import domain.client.PrivateClient
     import domain.client.BusinessClient
     import domain.client.Client
-    import domain.client.VatVerification
-    import domain.client.VatVerificationStatus
     import domain.checkout.CheckoutDeliveryAddress
     import domain.checkout.CheckoutSession
     import domain.checkout.CheckoutSessionStatus
@@ -22,7 +19,6 @@
     import domain.checkout.payment.PaymentWebhookRequest
     import domain.checkout.payment.RefundPaymentRequest
     import java.math.BigDecimal
-    import java.time.Instant
     import domain.account.FedExAccount
     import dto.fedex.rate.FedExRateRequest
     import dto.fedex.rate.toJson
@@ -158,27 +154,23 @@
         }
 
         @Test
-        fun `checkout forwards VAT only for verified eligible business shipments`() {
+        fun `checkout forwards VAT for eligible business shipments without checking VIES`() {
             val contact = ClientContact(email = "buyer@example.test")
             val germanBusiness = BusinessClient(contact, "Test Company", "DE123456789")
-            val valid = VatVerificationStatus.VALID
             data class Scenario(
                 val destination: String,
                 val client: Client = germanBusiness,
                 val origins: Set<String> = setOf("PT"),
-                val viesResult: VatVerificationStatus? = valid,
                 val forwardedNumber: String? = null
             )
             val scenarios = listOf(
                 Scenario("DE", forwardedNumber = "DE123456789"),
                 Scenario("FR", germanBusiness.copy(vatNumber = "FR12345678901"), forwardedNumber = "FR12345678901"),
                 Scenario("GR", germanBusiness.copy(vatNumber = "EL123456789"), forwardedNumber = "EL123456789"),
-                Scenario("DE", viesResult = VatVerificationStatus.INVALID),
-                Scenario("DE", viesResult = VatVerificationStatus.UNAVAILABLE),
-                Scenario("DE", germanBusiness.copy(vatNumber = null), viesResult = null),
-                Scenario("DE", PrivateClient(contact), viesResult = null),
-                Scenario("PT", viesResult = null),
-                Scenario("GB", viesResult = null),
+                Scenario("DE", germanBusiness.copy(vatNumber = null)),
+                Scenario("DE", PrivateClient(contact)),
+                Scenario("PT"),
+                Scenario("GB"),
                 Scenario("FR"),
                 Scenario("DE", origins = setOf("PT", "ES")),
                 Scenario("DE", origins = emptySet())
@@ -189,19 +181,12 @@
 
             for (scenario in scenarios) {
                 val payment = RecordingPaymentProvider()
-                val orders = InMemoryOrderRepository()
-                val checkedNumbers = mutableListOf<String>()
                 val checkout = CheckoutManager(
                     shoppingCartService = carts,
                     paymentProviderResolver = PaymentProviderResolver(payment, payment),
-                    purchasableProductReader = PurchasableProductReader(products),
-                    orderService = services.order.OrderManager(orders),
-                    vatVerifier = { number ->
-                        checkedNumbers.add(number)
-                        VatVerification(number, requireNotNull(scenario.viesResult), Instant.EPOCH)
-                    }
+                    purchasableProductReader = PurchasableProductReader(products)
                 )
-                val session = checkout.createCheckoutSession(
+                checkout.createCheckoutSession(
                     CreateCheckoutSessionRequest(
                         sessionId = "vat-test",
                         successUrl = "https://example.com/success",
@@ -213,17 +198,7 @@
                         client = scenario.client
                     )
                 )
-                val expectedLookups = if (scenario.viesResult == null) emptyList() else {
-                    listOf(requireNotNull((scenario.client as BusinessClient).vatNumber))
-                }
-                val snapshot = requireNotNull(orders.snapshotForCheckout(session.id))
-                assertEquals(expectedLookups, checkedNumbers, scenario.toString())
                 assertEquals(scenario.forwardedNumber, requireNotNull(payment.lastRequest).euVatNumber, scenario.toString())
-                assertEquals(
-                    scenario.viesResult?.name,
-                    snapshot["vatVerification"]?.jsonObject?.get("status")?.jsonPrimitive?.content,
-                    scenario.toString()
-                )
             }
         }
 

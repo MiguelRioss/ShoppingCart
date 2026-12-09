@@ -7,7 +7,6 @@ import domain.checkout.toCheckoutLineItem
 import domain.checkout.CreateCheckoutSessionRequest
 import domain.checkout.toShipmentDestination
 import domain.client.BusinessClient
-import domain.client.VatVerificationStatus
 import services.cart.PurchasableProductReader
 import services.cart.ShoppingCartService
 import services.checkout.payment.core.PaymentProviderInterface
@@ -15,7 +14,6 @@ import services.common.ServiceErrorCode
 import services.common.ServiceException
 import services.shipping.rates.ShippingChargeProvider
 import services.order.OrderService
-import services.tax.VatVerifier
 import services.tax.ViesVatVerifier
 
 /**
@@ -29,8 +27,7 @@ class CheckoutManager(
     private val paymentProviderResolver: PaymentProviderResolver,
     private val shippingChargeProvider: ShippingChargeProvider? = null,
     purchasableProductReader: PurchasableProductReader,
-    private val orderService: OrderService = services.order.OrderManager(db.offline.InMemoryOrderRepository()),
-    private val vatVerifier: VatVerifier? = null
+    private val orderService: OrderService = services.order.OrderManager(db.offline.InMemoryOrderRepository())
 ) : CheckoutService {
 
     private val validator =
@@ -93,16 +90,12 @@ class CheckoutManager(
 
 
         val destinationCountry = request.deliveryAddress?.toShipmentAddress()?.countryCode
-        val vatVerification = if (ViesVatVerifier.isOtherEuDestination(destinationCountry)) {
-            (request.client as? BusinessClient)?.vatNumber?.let { vatVerifier?.verify(it) }
-        } else {
-            null
-        }
         val vatPrefix = if (destinationCountry == "GR") "EL" else destinationCountry
-        val euVatNumber = vatVerification
-            ?.takeIf { it.status == VatVerificationStatus.VALID && vatPrefix != null && it.number.startsWith(vatPrefix) }
-            ?.takeIf { shippingCharge?.originCountries == setOf("PT") }
-            ?.number
+        val euVatNumber = (request.client as? BusinessClient)?.vatNumber
+            ?.takeIf { shippingCharge?.originCountries == setOf("PT") && ViesVatVerifier.isOtherEuDestination(destinationCountry) }
+            ?.uppercase(java.util.Locale.ROOT)
+            ?.filterNot { it.isWhitespace() || it == '-' || it == '.' }
+            ?.takeIf { vatPrefix != null && it.startsWith(vatPrefix) && it.drop(2).matches(Regex("[A-Z0-9]{2,12}")) }
 
         val paymentRequest =
             CheckoutPaymentRequest(
@@ -132,7 +125,7 @@ class CheckoutManager(
 
         orderService.createForCheckout(
             checkout.id,
-            request.copy(vatVerification = vatVerification),
+            request,
             cart,
             productLineItems,
             shippingCharge

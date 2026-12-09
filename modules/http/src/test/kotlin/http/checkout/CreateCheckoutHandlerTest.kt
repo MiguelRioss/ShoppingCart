@@ -132,7 +132,7 @@ class CreateCheckoutHandlerTest {
         val vatChecks = mutableListOf<String>()
         val vatVerifier = VatVerifier { number ->
             vatChecks += number
-            VatVerification(number, VatVerificationStatus.VALID, clock.instant())
+            VatVerification(number, VatVerificationStatus.UNAVAILABLE, clock.instant())
         }
 
         val savedCart = SaveCartHandler(shoppingCartService, authService).handle(HttpRequest(
@@ -161,7 +161,7 @@ class CreateCheckoutHandlerTest {
         val getCart = GetCartHandler(authService, shoppingCartService)
         val readCart = HttpRequest("GET", "/cart", "", headers = headers)
         assertEquals(200, getCart.handle(readCart).statusCode)
-        assertEquals(VatVerificationStatus.VALID, users.getUserByEmail("business@example.com")?.vatVerification?.status)
+        assertEquals(VatVerificationStatus.UNAVAILABLE, users.getUserByEmail("business@example.com")?.vatVerification?.status)
 
         val capturedRequest =
             CapturedStripeRequest()
@@ -273,8 +273,7 @@ class CreateCheckoutHandlerTest {
 
                         purchasableProductReader =
                             purchasableProductReader,
-                        orderService = OrderManager(orders, productDataAccess),
-                        vatVerifier = vatVerifier
+                        orderService = OrderManager(orders, productDataAccess)
                     ),
                     authService
                 )
@@ -302,12 +301,12 @@ class CreateCheckoutHandlerTest {
                 ).jsonObject
 
             assertEquals(201, response.statusCode, response.body)
-            assertEquals(listOf("DE123456789", "DE123456789"), vatChecks)
+            assertEquals(listOf("DE123456789"), vatChecks)
 
             val checkoutId = body.getValue("id").jsonPrimitive.content
             val order = requireNotNull(orders.snapshotForCheckout(checkoutId))
             assertEquals("PENDING_PAYMENT", order.getValue("status").jsonPrimitive.content)
-            assertEquals("VALID", order.getValue("vatVerification").jsonObject.getValue("status").jsonPrimitive.content)
+            assertNull(order["vatVerification"])
             assertEquals("Test Company", order.getValue("billingCustomer").jsonObject.getValue("company").jsonPrimitive.content)
 
             val amountPaidMinor = if (stripeSandboxKey == null) "48396" else {

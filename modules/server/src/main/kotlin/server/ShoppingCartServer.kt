@@ -116,8 +116,7 @@ class ShoppingCartServer(
             purchasableProductReader = PurchasableProductReader(
                 productDataAccess = productCatalogDataSource
             ),
-            orderService = services.order.OrderManager(orderRepository, productCatalogDataSource),
-            vatVerifier = vatVerifier
+            orderService = services.order.OrderManager(orderRepository, productCatalogDataSource)
         )
         val adminUserIds = config.Environment.get("ADMIN_USER_IDS").orEmpty()
             .split(',').mapNotNull { runCatching { java.util.UUID.fromString(it.trim()) }.getOrNull() }.toSet()
