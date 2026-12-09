@@ -60,7 +60,7 @@ internal class OrderSUT private constructor(
         ): OrderSUT {
             require(productAreas.isNotEmpty()) { "At least one product is required" }
             val products = productAreas.keys.associateWith { productId ->
-                Json.parseToJsonElement(Files.readString(Path.of("test/services/order/fixtures/product-$productId.json"))).jsonObject
+                Json.parseToJsonElement(Files.readString(Path.of("src/test/kotlin/services/order/fixtures/product-$productId.json"))).jsonObject
             }.mapValues { (_, product) ->
                 val purchase = product.getValue("purchase_information").jsonObject
                 val order = purchase.getValue("order").jsonObject
@@ -68,7 +68,7 @@ internal class OrderSUT private constructor(
                     purchase + ("order" to JsonObject(order + ("supplier_price_per_m2" to kotlinx.serialization.json.JsonPrimitive("75"))))
                 )))
             }
-            val input = Json.parseToJsonElement(Files.readString(Path.of("test/services/order/fixtures/checkout-input.json"))).jsonObject
+            val input = Json.parseToJsonElement(Files.readString(Path.of("src/test/kotlin/services/order/fixtures/checkout-input.json"))).jsonObject
             data class Line(val id: Long, val area: BigDecimal, val boxes: Int, val price: BigDecimal, val product: JsonObject, val leadTime: String?)
             val lines = productAreas.map { (productId, area) ->
                 val product = products.getValue(productId)

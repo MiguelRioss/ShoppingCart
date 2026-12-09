@@ -27,8 +27,10 @@ import http.core.HttpRequestInterface
 import http.core.HttpResponseInterface
 import http.fedex.FedExHttpClientInterface
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 
 /** Chooses the FedEx billing account from each shipment origin, including multi-origin quotes. */
@@ -84,22 +86,10 @@ class AccountRoutingShippingProvider(
                     appendLine("  httpStatus: ${error.statusCode ?: "unknown"}")
                     appendLine("  sdkCode: ${error.errorCode.name} (${error.errorCode.code})")
                     appendLine("  message: ${error.message ?: "FedEx rejected the rate request"}")
-                    appendLine("  responseBody:")
-                    append(indentRateDetails(error.description))
                 }
                 else -> appendLine("  error: ${error.javaClass.simpleName}: ${error.message ?: "unknown error"}")
             }
         }.trimEnd()
-    }
-
-    private fun indentRateDetails(details: String?): String {
-        if (details.isNullOrBlank()) return "    (empty response body)\n"
-        val pretty = runCatching {
-            @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
-            Json { prettyPrint = true; prettyPrintIndent = "  " }
-                .parseToJsonElement(details).toString()
-        }.getOrDefault(details)
-        return pretty.lineSequence().joinToString("\n") { "    $it" }.take(8000) + "\n"
     }
 
     companion object {
@@ -116,7 +106,7 @@ class AccountRoutingShippingProvider(
                 FedExAuthClient(FedExAuthHttpClient(httpClient)),
                 FedExCredentials(credentials.clientId, credentials.clientSecret)
             )
-            val rateHttp = FedExRateHttpClient(httpClient)
+            val rateHttp = FedExRateHttpClient(RateDiagnosticHttpClient(httpClient, country, config.mode))
             val rateService = object : FedExRateService {
                 override fun getRates(request: FedExRateRequest, accessToken: String) =
                     parseFedExRates(rateHttp.getRates(request, accessToken).body,
@@ -139,6 +129,71 @@ class AccountRoutingShippingProvider(
 
     private interface ShipDateAwareShippingProvider {
         fun prepareShipping(request: ShipmentRequest, shipDate: LocalDate): Shipment
+    }
+
+    private class RateDiagnosticHttpClient(
+        private val delegate: FedExHttpClientInterface,
+        private val accountRegion: String,
+        private val mode: ShippingMode
+    ) : FedExHttpClientInterface {
+        private val logger = Logger.getLogger(AccountRoutingShippingProvider::class.java.name)
+
+        override fun send(request: HttpRequestInterface): HttpResponseInterface {
+            val summary = runCatching { summarize(request.body) }.getOrNull()
+            val context = "region=$accountRegion mode=$mode request=${summary ?: "unavailable"}"
+            return try {
+                val response = delegate.send(request)
+                logger.info("FedEx rate exchange $context httpStatus=${response.statusCode} response=${summarizeResponse(response.body)}")
+                response
+            } catch (failure: error.FedExServiceException) {
+                logger.warning("FedEx rate exchange $context httpStatus=${failure.statusCode} response=${summarizeResponse(failure.description)}")
+                throw failure
+            } catch (failure: Exception) {
+                logger.warning("FedEx rate exchange $context failure=${failure.javaClass.simpleName}")
+                throw failure
+            }
+        }
+
+        private fun summarizeResponse(body: String?): String = runCatching {
+            val root = Json.parseToJsonElement(body.orEmpty()).jsonObject
+            buildJsonObject {
+                root["transactionId"]?.let { put("transactionId", it) }
+                val errors = root["errors"] as? JsonArray
+                if (errors != null) {
+                    put("errorCodes", JsonArray(errors.take(10).mapNotNull { (it as? JsonObject)?.get("code") }))
+                }
+                val output = root["output"] as? JsonObject
+                val rates = output?.get("rateReplyDetails") as? JsonArray
+                if (rates != null) {
+                    put("quoteCount", JsonPrimitive(rates.size))
+                    put("services", JsonArray(rates.take(20).mapNotNull { (it as? JsonObject)?.get("serviceType") }))
+                }
+            }.toString()
+        }.getOrDefault("unavailable")
+
+        // Select fields from the actual outbound JSON so addresses, account numbers and headers stay out of the log.
+        private fun summarize(body: String): JsonObject {
+            val shipment = Json.parseToJsonElement(body).jsonObject.getValue("requestedShipment").jsonObject
+            val fields = setOf(
+                "serviceType", "packagingType", "pickupType", "shipDatestamp", "preferredCurrency",
+                "rateRequestType", "totalPackageCount", "totalWeight"
+            )
+            return buildJsonObject {
+                shipment.filterKeys { it in fields }.forEach { (key, value) -> put(key, value) }
+                for (party in listOf("shipper", "recipient")) {
+                    val address = (shipment[party] as? JsonObject)?.get("address") as? JsonObject
+                    address?.get("countryCode")?.let { put("${party}Country", it) }
+                }
+                val packages = shipment["requestedPackageLineItems"] as? JsonArray
+                if (packages != null) {
+                    val packageFields = setOf("weight", "dimensions", "groupPackageCount", "subPackagingType")
+                    put("packageLineCount", JsonPrimitive(packages.size))
+                    put("packageLines", JsonArray(packages.take(10).map { line ->
+                        JsonObject(line.jsonObject.filterKeys { it in packageFields })
+                    }))
+                }
+            }
+        }
     }
 
     /** Adds FedEx's shipDatestamp to the middleware request for scheduled label creation. */

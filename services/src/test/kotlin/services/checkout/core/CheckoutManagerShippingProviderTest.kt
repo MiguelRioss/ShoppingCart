@@ -38,7 +38,64 @@
     import shipment.core.ShipmentProviderType
     import domain.shipment.ShipmentQuote
 
+    import domain.checkout.CheckoutDeliveryAddress
+    import kotlinx.serialization.json.jsonObject
+    import kotlinx.serialization.json.jsonPrimitive
+    import domain.account.FedExAccount
+    import dto.fedex.rate.FedExRateRequest
+    import dto.fedex.rate.toJson
+    import kotlinx.serialization.json.Json
+    import kotlinx.serialization.json.jsonArray
+    import services.order.OrderSUT
+
     class CheckoutManagerShippingProviderTest {
+        @Test
+        fun `MC44 one box domestic checkout builds a parcel and reaches payment`() {
+            val products = OrderSUT.oneProductOrder(paid = false).catalogue
+            val cart = ShoppingCartManager(InMemoryShoppingCartRepository(), products)
+            cart.createCart("mc44", listOf(CartProductInput(9091L, 0.5, false)), null)
+            var rateRequest: ShipmentRateRequest? = null
+            val carrier = object : ShipmentProviderService by FixedShipmentProviderService(emptyList()) {
+                override fun getQuotes(request: ShipmentRateRequest): List<ShipmentQuote> {
+                    rateRequest = request
+                    return listOf(ShipmentQuote(ShipmentProviderType.FEDEX, "FEDEX_PRIORITY", "FedEx", 10.0, "EUR", null))
+                }
+            }
+            val payment = RecordingPaymentProvider()
+            val checkout = CheckoutManager(
+                shoppingCartService = cart,
+                paymentProviderResolver = PaymentProviderResolver(payment, payment),
+                shippingChargeProvider = ShipmentShippingChargeProvider(carrier, products),
+                purchasableProductReader = PurchasableProductReader(products)
+            ).createCheckoutSession(
+                CreateCheckoutSessionRequest(
+                    sessionId = "mc44",
+                    successUrl = "https://example.com/success",
+                    cancelUrl = "https://example.com/cancel",
+                    shippingCharge = null,
+                    deliveryAddress = CheckoutDeliveryAddress(null, "10 Delivery Street", null, "Lisbon", "1000-001", "PT"),
+                    customerEmail = "buyer@example.com"
+                )
+            )
+
+            val rate = requireNotNull(rateRequest)
+            assertEquals("PT", rate.from.countryCode)
+            assertEquals("PT", rate.to.countryCode)
+            val request = FedExRateRequest(FedExAccount("test-account"), rate.from, rate.to, "EUR", rate.packages)
+            val shipment = Json.parseToJsonElement(request.toJson()).jsonObject.getValue("requestedShipment").jsonObject
+            assertEquals("YOUR_PACKAGING", shipment.getValue("packagingType").jsonPrimitive.content)
+            assertEquals("1", shipment.getValue("totalPackageCount").jsonPrimitive.content)
+            assertTrue("customsClearanceDetail" !in shipment)
+            val parcel = shipment.getValue("requestedPackageLineItems").jsonArray.single().jsonObject
+            assertEquals("8.2", parcel.getValue("weight").jsonObject.getValue("value").jsonPrimitive.content)
+            val dimensions = parcel.getValue("dimensions").jsonObject
+            assertEquals(listOf("30", "30", "20"), listOf("length", "width", "height").map { dimensions.getValue(it).jsonPrimitive.content })
+            assertEquals("cs_test_123", checkout.id)
+            val lines = requireNotNull(payment.lastRequest).lineItems
+            assertEquals(1, lines.single { it.productId == 9091L }.quantity)
+            assertEquals(BigDecimal("11.00"), lines.single { it.productId == 0L }.amountTotal)
+        }
+
 
         @Test
         fun `checkout sends products sample and shipping to payment provider in euros`() {
