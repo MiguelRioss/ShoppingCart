@@ -42,7 +42,10 @@ class StripeCheckoutLiveBreakdownTest {
             cancelUrl = "https://example.com/cancel",
             destinationCountry = "DE",
             deliveryAddress = CheckoutDeliveryAddress(null, "Alexanderplatz 1", null, "Berlin", "10178", "DE"),
-            lineItems = listOf(CheckoutLineItem(1, "Test product", 1, BigDecimal("100.00"))),
+            lineItems = listOf(
+                CheckoutLineItem(1, "Test product", 1, BigDecimal("90.00")),
+                CheckoutLineItem(0, "Shipping", 1, BigDecimal("35.07"))
+            ),
             client = client
         )
         val taxable = provider.createCheckoutSession(request)
@@ -60,8 +63,11 @@ class StripeCheckoutLiveBreakdownTest {
         val result = readStripe("checkout/sessions/${business.id}")
         val controlTax = control.getValue("total_details").jsonObject.getValue("amount_tax").jsonPrimitive.content.toLong()
         kotlin.test.assertTrue(controlTax > 0, "The German sandbox control must collect VAT")
+        val businessTax = result.getValue("total_details").jsonObject.getValue("amount_tax").jsonPrimitive.content.toLong()
         assertEquals("complete", result.getValue("automatic_tax").jsonObject.getValue("status").jsonPrimitive.content)
-        assertEquals("0", result.getValue("total_details").jsonObject.getValue("amount_tax").jsonPrimitive.content)
+        assertEquals(0L, businessTax)
+        assertEquals("12507", result.getValue("amount_total").jsonPrimitive.content)
+        println("Stripe sandbox VAT in euro cents: without eligible VAT ID=$controlTax, with eligible VAT ID=$businessTax")
         val customerId = result.getValue("customer").jsonPrimitive.content
         val taxId = readStripe("customers/$customerId/tax_ids").getValue("data").jsonArray.single().jsonObject
         assertEquals("eu_vat", taxId.getValue("type").jsonPrimitive.content)

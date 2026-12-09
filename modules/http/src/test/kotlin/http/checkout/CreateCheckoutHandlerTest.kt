@@ -115,7 +115,17 @@ class CreateCheckoutHandlerTest {
         )
 
     @Test
-    fun `business customer keeps guest cart through registration checkout and payment`() {
+    fun `business customer keeps guest cart through registration checkout and payment`() =
+        runBusinessJourney()
+
+    @Test
+    fun `business journey returns zero VAT from Stripe sandbox`() {
+        val key = System.getenv("STRIPE_B2B_JOURNEY_TEST_KEY")
+        org.junit.jupiter.api.Assumptions.assumeTrue(key?.startsWith("sk_test_") == true)
+        runBusinessJourney(requireNotNull(key))
+    }
+
+    private fun runBusinessJourney(stripeSandboxKey: String? = null) {
         val cartRepository = InMemoryShoppingCartRepository()
         val shoppingCartService = ShoppingCartManager(cartRepository, productDataAccess, clock)
         val orders = InMemoryOrderRepository()
@@ -158,6 +168,7 @@ class CreateCheckoutHandlerTest {
         val capturedCustomer = CapturedStripeRequest()
 
         val server =
+            if (stripeSandboxKey != null) null else
             HttpServer.create(
                 InetSocketAddress(0),
                 0
@@ -224,9 +235,10 @@ class CreateCheckoutHandlerTest {
                 StripePaymentProvider(
                     config =
                         StripeConfig(
-                            secretKey = "sk_test_123",
+                            secretKey = stripeSandboxKey ?: "sk_test_123",
                             checkoutApiUrl =
-                                "http://127.0.0.1:${server.address.port}/v1/checkout/sessions"
+                                if (server == null) "https://api.stripe.com/v1/checkout/sessions"
+                                else "http://127.0.0.1:${server.address.port}/v1/checkout/sessions"
                         )
                 )
 
@@ -288,6 +300,62 @@ class CreateCheckoutHandlerTest {
                 Json.parseToJsonElement(
                     response.body
                 ).jsonObject
+
+            assertEquals(201, response.statusCode, response.body)
+            assertEquals(listOf("DE123456789", "DE123456789"), vatChecks)
+
+            val checkoutId = body.getValue("id").jsonPrimitive.content
+            val order = requireNotNull(orders.snapshotForCheckout(checkoutId))
+            assertEquals("PENDING_PAYMENT", order.getValue("status").jsonPrimitive.content)
+            assertEquals("VALID", order.getValue("vatVerification").jsonObject.getValue("status").jsonPrimitive.content)
+            assertEquals("Test Company", order.getValue("billingCustomer").jsonObject.getValue("company").jsonPrimitive.content)
+
+            val amountPaidMinor = if (stripeSandboxKey == null) "48396" else {
+                val stripeResponse = java.net.http.HttpClient.newHttpClient().send(
+                    java.net.http.HttpRequest.newBuilder(
+                        java.net.URI.create("https://api.stripe.com/v1/checkout/sessions/$checkoutId")
+                    ).timeout(java.time.Duration.ofSeconds(20))
+                        .header("Authorization", "Bearer $stripeSandboxKey").GET().build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString()
+                )
+                assertEquals(200, stripeResponse.statusCode())
+                val session = Json.parseToJsonElement(stripeResponse.body()).jsonObject
+                assertEquals("false", session.getValue("livemode").jsonPrimitive.content)
+                assertEquals("complete", session.getValue("automatic_tax").jsonObject.getValue("status").jsonPrimitive.content)
+                val totals = session.getValue("total_details").jsonObject
+                assertEquals("40896", totals.getValue("amount_shipping").jsonPrimitive.content)
+                assertEquals("0", totals.getValue("amount_tax").jsonPrimitive.content)
+                val total = session.getValue("amount_total").jsonPrimitive.content
+                assertEquals("48396", total)
+                println("Stripe sandbox checkout $checkoutId returned 0 VAT and $total euro cents total")
+                total
+            }
+
+            val webhookBody = """
+                {"type":"checkout.session.completed","data":{"object":{
+                  "id":"$checkoutId","payment_status":"paid","amount_total":$amountPaidMinor,"currency":"eur","payment_intent":"pi_test"
+                }}}
+            """.trimIndent()
+            val timestamp = clock.instant().epochSecond
+            val secret = "whsec_local_test"
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(secret.toByteArray(), "HmacSHA256"))
+            val signature = mac.doFinal("$timestamp.$webhookBody".toByteArray()).joinToString("") { "%02x".format(it) }
+            val webhook = StripeWebhookHandler(
+                orders, secret = { secret }, now = { timestamp },
+                clearPaidCart = PaidOrderCartCleaner(orders, cartRepository)::clear,
+                ukSecret = { null }
+            )
+            val payment = webhook.handle(HttpRequest(
+                "POST", "/webhooks/stripe", webhookBody,
+                headers = mapOf("Stripe-Signature" to listOf("t=$timestamp,v1=$signature"))
+            ))
+            assertEquals(200, payment.statusCode, payment.body)
+            val paid = requireNotNull(orders.snapshotForCheckout(checkoutId))
+            assertEquals("PAID", paid.getValue("status").jsonPrimitive.content)
+            assertEquals(amountPaidMinor, paid.getValue("amountPaidMinor").jsonPrimitive.content)
+            assertEquals(404, getCart.handle(readCart).statusCode)
+            if (stripeSandboxKey != null) return
 
             val form =
                 capturedRequest.formValues()
@@ -355,38 +423,6 @@ class CreateCheckoutHandlerTest {
             assertEquals("Test Company", customerForm["name"])
             assertEquals("eu_vat", customerForm["tax_id_data[0][type]"])
             assertEquals("DE123456789", customerForm["tax_id_data[0][value]"])
-            assertEquals(listOf("DE123456789", "DE123456789"), vatChecks)
-
-            val checkoutId = body.getValue("id").jsonPrimitive.content
-            val order = requireNotNull(orders.snapshotForCheckout(checkoutId))
-            assertEquals("PENDING_PAYMENT", order.getValue("status").jsonPrimitive.content)
-            assertEquals("VALID", order.getValue("vatVerification").jsonObject.getValue("status").jsonPrimitive.content)
-            assertEquals("Test Company", order.getValue("billingCustomer").jsonObject.getValue("company").jsonPrimitive.content)
-
-            val webhookBody = """
-                {"type":"checkout.session.completed","data":{"object":{
-                  "id":"$checkoutId","payment_status":"paid","amount_total":48396,"currency":"eur","payment_intent":"pi_test"
-                }}}
-            """.trimIndent()
-            val timestamp = clock.instant().epochSecond
-            val secret = "whsec_local_test"
-            val mac = Mac.getInstance("HmacSHA256")
-            mac.init(SecretKeySpec(secret.toByteArray(), "HmacSHA256"))
-            val signature = mac.doFinal("$timestamp.$webhookBody".toByteArray()).joinToString("") { "%02x".format(it) }
-            val webhook = StripeWebhookHandler(
-                orders, secret = { secret }, now = { timestamp },
-                clearPaidCart = PaidOrderCartCleaner(orders, cartRepository)::clear,
-                ukSecret = { null }
-            )
-            val payment = webhook.handle(HttpRequest(
-                "POST", "/webhooks/stripe", webhookBody,
-                headers = mapOf("Stripe-Signature" to listOf("t=$timestamp,v1=$signature"))
-            ))
-            assertEquals(200, payment.statusCode, payment.body)
-            val paid = requireNotNull(orders.snapshotForCheckout(checkoutId))
-            assertEquals("PAID", paid.getValue("status").jsonPrimitive.content)
-            assertEquals("48396", paid.getValue("amountPaidMinor").jsonPrimitive.content)
-            assertEquals(404, getCart.handle(readCart).statusCode)
             assertEquals("Test Buyer", customerForm["shipping[name]"])
             assertEquals("Account street", customerForm["shipping[address][line1]"])
             assertEquals("Berlin", customerForm["shipping[address][city]"])
@@ -454,7 +490,7 @@ class CreateCheckoutHandlerTest {
             assertNull(form["line_items[1][price_data][unit_amount]"])
 
         } finally {
-            server.stop(0)
+            server?.stop(0)
         }
     }
 
