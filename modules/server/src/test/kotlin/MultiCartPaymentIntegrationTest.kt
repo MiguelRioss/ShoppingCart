@@ -1,5 +1,7 @@
 package db.postgres
 
+import domain.order.*
+
 import ShoppingCartProduct
 import domain.cart.ShoppingCart
 import domain.user.User
@@ -8,7 +10,6 @@ import http.checkout.StripeWebhookHandler
 import kotlinx.serialization.json.*
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import services.checkout.core.PaidOrderCartCleaner
-import services.checkout.core.cartProductsSnapshot
 import java.math.BigDecimal
 import java.time.LocalDateTime
 import java.util.UUID
@@ -38,9 +39,9 @@ class MultiCartPaymentIntegrationTest {
    val updated = second.copy(dateTime=second.dateTime.plusMinutes(1))
    assertEquals(second.id,carts.saveCart(updated).id)
    assertEquals(first,carts.getCartBySessionId(first.sessionId!!))
-   orders.create(checkoutId,userId,buildJsonObject{
-    put("cartId",first.id.toString()); put("cartUpdatedAt",first.dateTime.toString()); put("cartProducts",cartProductsSnapshot(first))
-   })
+   orders.create(checkoutId, userId, OrderSnapshot(
+    cartId = first.id.toString(), cartUpdatedAt = first.dateTime.toString()
+   ))
    val raw="""{"type":"checkout.session.completed","data":{"object":{"id":"$checkoutId","payment_status":"paid","amount_total":9000,"currency":"eur"}}}"""
    val mac=Mac.getInstance("HmacSHA256"); mac.init(SecretKeySpec("integration-secret".toByteArray(),"HmacSHA256"))
    val signature=mac.doFinal("1000.$raw".toByteArray()).joinToString(""){"%02x".format(it)}
@@ -49,7 +50,7 @@ class MultiCartPaymentIntegrationTest {
    repeat(2){assertEquals(200,handler.handle(request).statusCode)}
    assertNull(carts.getCartById(first.id))
    assertEquals(updated,carts.getCartById(second.id))
-   assertEquals("PAID",orders.list(userId).single().getValue("status").jsonPrimitive.content)
+   assertEquals(OrderStatus.PAID, orders.list(userId).single().status)
    assertEquals(1,orders.list(userId).size)
   } finally {
    db.getConnection().use {connection->connection.prepareStatement("DELETE FROM orders WHERE checkout_session_id = ?").use {it.setString(1,checkoutId);it.executeUpdate()}}

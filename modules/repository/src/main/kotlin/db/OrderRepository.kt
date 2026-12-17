@@ -1,36 +1,29 @@
 package db
 
+import domain.order.Order
 import domain.order.OrderFulfillment
 import domain.order.OrderShipmentBooking
-
+import domain.order.OrderSnapshot
+import domain.order.OrderStatus
+import domain.order.ShipmentBookingDetails
 import java.util.UUID
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonArray
 
 interface OrderRepository {
-    fun findByCheckoutForEmail(checkoutId: String): JsonObject?
-    fun findForEmail(orderId: String): JsonObject?
+    fun findByCheckout(checkoutId: String): Order?
+    fun find(orderId: String): Order?
+    fun findFulfillment(orderId: String): OrderFulfillment? = find(orderId)?.toOrderFulfillment()
+    fun findFulfillmentByCheckout(checkoutId: String): OrderFulfillment? = findByCheckout(checkoutId)?.toOrderFulfillment()
 
-    fun findFulfillment(orderId: String): OrderFulfillment? =
-        findForEmail(orderId)?.toOrderFulfillment()
-
-    fun findFulfillmentByCheckout(checkoutId: String): OrderFulfillment? =
-        findByCheckoutForEmail(checkoutId)?.toOrderFulfillment()
-
-    fun snapshotForCheckout(checkoutId: String): JsonObject?
-
-    fun create(checkoutId: String, userId: UUID?, snapshot: JsonObject)
+    fun create(checkoutId: String, userId: UUID?, snapshot: OrderSnapshot)
     fun invoiceNumberForOrder(orderId: String): String
     fun purchaseOrderNumberForOrder(orderId: String): String
     fun claimShipmentBooking(checkoutId: String, originKey: String): Boolean
-    fun completeShipmentBooking(checkoutId: String, originKey: String, booking: JsonObject)
+    fun completeShipmentBooking(checkoutId: String, originKey: String, booking: ShipmentBookingDetails)
     fun failShipmentBooking(checkoutId: String, originKey: String, reason: String)
-    fun shipmentBookings(checkoutId: String): JsonArray
+    fun findShipmentBookings(checkoutId: String): List<OrderShipmentBooking>
 
-    fun findShipmentBookings(checkoutId: String): List<OrderShipmentBooking> =
-        shipmentBookings(checkoutId).map { (it as JsonObject).toOrderShipmentBooking() }
     /** Returns false if checkout creation has not finished saving the order yet. */
-    fun updatePayment(checkoutId: String, status: String, amountMinor: Long?, currency: String?, paymentId: String?): Boolean
-    fun listAll(): List<JsonObject>
-    fun list(userId: UUID): List<JsonObject>
+    fun updatePayment(checkoutId: String, status: OrderStatus, amountMinor: Long?, currency: String?, paymentId: String?): Boolean
+    fun listAll(): List<Order>
+    fun list(userId: UUID): List<Order>
 }

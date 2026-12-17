@@ -2,6 +2,7 @@ package http.checkout
 
 import config.Environment
 import db.OrderRepository
+import domain.order.OrderStatus
 import http.*
 import java.time.Instant
 import java.security.MessageDigest
@@ -41,22 +42,22 @@ class   StripeWebhookHandler(
             if (type !in supported) return HttpResponse(200, """{"received":true}""")
             val session = event.getValue("data").jsonObject.getValue("object").jsonObject
             val status = when {
-                type == "checkout.session.expired" -> "EXPIRED"
-                type == "checkout.session.async_payment_failed" -> "PAYMENT_FAILED"
-                type == "checkout.session.async_payment_succeeded" || session["payment_status"]?.jsonPrimitive?.content == "paid" -> "PAID"
-                else -> "PENDING_PAYMENT"
+                type == "checkout.session.expired" -> OrderStatus.EXPIRED
+                type == "checkout.session.async_payment_failed" -> OrderStatus.PAYMENT_FAILED
+                type == "checkout.session.async_payment_succeeded" || session["payment_status"]?.jsonPrimitive?.content == "paid" -> OrderStatus.PAID
+                else -> OrderStatus.PENDING_PAYMENT
             }
             val id = session.getValue("id").jsonPrimitive.content
             val amount = session["amount_total"]?.jsonPrimitive?.longOrNull
             val currency = session["currency"]?.jsonPrimitive?.contentOrNull
-            require(status != "PAID" || (amount != null && amount >= 0 && !currency.isNullOrBlank()))
+            require(status != OrderStatus.PAID || (amount != null && amount >= 0 && !currency.isNullOrBlank()))
             val eventId = event["id"]?.jsonPrimitive?.contentOrNull ?: "unknown"
             logger.info("Stripe webhook accepted eventId=$eventId type=$type checkoutId=$id paymentStatus=$status")
             if (!orders.updatePayment(id, status, amount, currency, session["payment_intent"]?.jsonPrimitive?.contentOrNull)) {
                 // Let Stripe retry if its notification raced checkout persistence.
                 return HttpResponse(503, """{"error":"Order not available yet"}""")
             }
-            if (status == "PAID") {
+            if (status == OrderStatus.PAID) {
                 logger.info("Stripe payment persisted checkoutId=$id; clearing cart")
                 clearPaidCart(id)
                 try {

@@ -1,5 +1,8 @@
 package services.order
 
+import domain.order.*
+import dto.order.toJson
+
 import java.util.Base64
 import java.math.BigDecimal
 import java.nio.file.Files
@@ -52,17 +55,13 @@ class StartClientJourneyTest {
         assertFailsWith<IllegalArgumentException> { mapper.fromPaidCheckout(sut.id) }
         val snapshot = sut.order.getValue("snapshot").jsonObject
         val amount = snapshot.getValue("total").jsonPrimitive.content.toBigDecimal().movePointRight(2).longValueExact()
-        sut.orders.updatePayment(sut.id, "PAID", amount, snapshot.getValue("currency").jsonPrimitive.content, null)
+        sut.orders.updatePayment(sut.id, OrderStatus.PAID, amount, snapshot.getValue("currency").jsonPrimitive.content, null)
         sut.orders.claimShipmentBooking(sut.id, "origin-1")
-        sut.orders.completeShipmentBooking(sut.id, "origin-1", kotlinx.serialization.json.buildJsonObject {
-            put("provider", kotlinx.serialization.json.JsonPrimitive("FEDEX"))
-            put("masterTrackingNumber", kotlinx.serialization.json.JsonPrimitive("TEST-AWB-${sut.id}"))
-            put("packages", kotlinx.serialization.json.buildJsonArray {
-                add(kotlinx.serialization.json.buildJsonObject {
-                    put("trackingNumber", kotlinx.serialization.json.JsonPrimitive("TEST-TRACKING-${sut.id}"))
-                })
-            })
-        })
+        sut.orders.completeShipmentBooking(sut.id, "origin-1", ShipmentBookingDetails(
+            provider = "FEDEX",
+            masterTrackingNumber = "TEST-AWB-${sut.id}",
+            packages = listOf(ShipmentBookingPackage(trackingNumber = "TEST-TRACKING-${sut.id}"))
+        ))
         val calls = mutableListOf<JsonObject>()
         PurchaseCompleteEmailSender(mapper, object : EmailSenderApi {
             override fun startPurchaseComplete(payload: JsonObject): JsonObject {
@@ -74,7 +73,7 @@ class StartClientJourneyTest {
         }).onPaid(sut.id)
 
         val request = calls.single()
-        val source = requireNotNull(sut.orders.findByCheckoutForEmail(sut.id))
+        val source = requireNotNull(sut.orders.findByCheckout(sut.id)).toJson()
         val order = request.getValue("order").jsonObject
         val sentSnapshot = order.getValue("snapshot").jsonObject
         assertEquals(source.getValue("snapshot").jsonObject.getValue("total"), sentSnapshot.getValue("preTaxTotal"))
@@ -92,12 +91,10 @@ class StartClientJourneyTest {
         assertTrue(bytes.size > 1000)
         assertEquals("%PDF-", bytes.copyOfRange(0, 5).toString(Charsets.US_ASCII))
         val documents = request.getValue("documents").jsonObject
-        assertEquals(setOf("purchase-order", "delivery-note", "invoice", "packing-list"), documents.keys)
+        assertEquals(setOf("purchase-order", "invoice"), documents.keys)
         for ((type, filename) in mapOf(
             "purchase-order" to "purchase-order.pdf",
-            "delivery-note" to "delivery-note.pdf",
-            "invoice" to "invoice.pdf",
-            "packing-list" to "packing-list.pdf"
+            "invoice" to "invoice.pdf"
         )) {
             val document = documents.getValue(type).jsonObject
             assertEquals(filename, document.getValue("filename").jsonPrimitive.content)
@@ -105,8 +102,7 @@ class StartClientJourneyTest {
             val documentBytes = Base64.getDecoder().decode(document.getValue("contentBase64").jsonPrimitive.content)
             assertEquals("%PDF-", documentBytes.copyOfRange(0, 5).toString(Charsets.US_ASCII))
         }
-        val deliveryNote = documents.getValue("delivery-note").jsonObject
-        val deliveryBytes = Base64.getDecoder().decode(deliveryNote.getValue("contentBase64").jsonPrimitive.content)
+        val deliveryBytes = sut.manager.deliveryNotePreview(sut.id, shippingDate = java.time.LocalDate.of(2026, 11, 16))
         org.openpdf.text.pdf.PdfReader(deliveryBytes).use { reader ->
             val content = (1..reader.numberOfPages).joinToString("\n") {
                 org.openpdf.text.pdf.parser.PdfTextExtractor(reader).getTextFromPage(it)
@@ -123,7 +119,7 @@ class StartClientJourneyTest {
     }
 
     private fun scenarioOutput(sut: OrderSUT): Path =
-        Path.of("test", "services", "order", "generated-pdfs", sut.scenarioName).also(Files::createDirectories)
+        Path.of("build", "generated-pdfs", sut.scenarioName).also(Files::createDirectories)
 
     private fun writeJourneyJson(sut: OrderSUT, request: JsonObject) {
         val output = scenarioOutput(sut).resolve("client-journey.json")

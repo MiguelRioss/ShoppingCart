@@ -1,5 +1,7 @@
 package http.checkout
 
+import domain.order.*
+
 import PaymentProviderResolver
 
 import com.sun.net.httpserver.HttpServer
@@ -304,10 +306,10 @@ class CreateCheckoutHandlerTest {
             assertEquals(listOf("DE123456789"), vatChecks)
 
             val checkoutId = body.getValue("id").jsonPrimitive.content
-            val order = requireNotNull(orders.snapshotForCheckout(checkoutId))
-            assertEquals("PENDING_PAYMENT", order.getValue("status").jsonPrimitive.content)
-            assertNull(order["vatVerification"])
-            assertEquals("Test Company", order.getValue("billingCustomer").jsonObject.getValue("company").jsonPrimitive.content)
+            val order = requireNotNull(orders.findByCheckout(checkoutId))
+            assertEquals(OrderStatus.PENDING_PAYMENT, order.status)
+            assertNull(order.snapshot.vatVerification)
+            assertEquals("Test Company", order.snapshot.billingCustomer?.company)
 
             val amountPaidMinor = if (stripeSandboxKey == null) "48396" else {
                 val stripeResponse = java.net.http.HttpClient.newHttpClient().send(
@@ -350,9 +352,9 @@ class CreateCheckoutHandlerTest {
                 headers = mapOf("Stripe-Signature" to listOf("t=$timestamp,v1=$signature"))
             ))
             assertEquals(200, payment.statusCode, payment.body)
-            val paid = requireNotNull(orders.snapshotForCheckout(checkoutId))
-            assertEquals("PAID", paid.getValue("status").jsonPrimitive.content)
-            assertEquals(amountPaidMinor, paid.getValue("amountPaidMinor").jsonPrimitive.content)
+            val paid = requireNotNull(orders.findByCheckout(checkoutId))
+            assertEquals(OrderStatus.PAID, paid.status)
+            assertEquals(amountPaidMinor.toLong(), paid.amountPaidMinor)
             assertEquals(404, getCart.handle(readCart).statusCode)
             if (stripeSandboxKey != null) return
 

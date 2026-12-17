@@ -1,5 +1,7 @@
 package services.shipping
 
+import domain.order.*
+
 import services.shipping.fulfillment.PaidOrderShipmentBookingService
 
 import db.offline.InMemoryOrderRepository
@@ -8,11 +10,11 @@ import domain.shipment.ShipmentAddress
 import domain.shipment.ShipmentRateRequest
 import domain.shipment.ShipmentRequest
 import domain.shipment.ShipmentQuote
+import java.math.BigDecimal
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
-import kotlinx.serialization.json.*
 import productdatabaseaccesslayer.ProductDataAccess
 import shipment.core.ProviderAccount
 import shipment.core.ProviderAuthToken
@@ -26,7 +28,7 @@ class PaidOrderShipmentBookingServiceTest {
         val orders = InMemoryOrderRepository()
         val checkoutId = "cs_test_shipment"
         orders.create(checkoutId, null, snapshot())
-        orders.updatePayment(checkoutId, "PAID", 9000, "eur", "pi_test")
+        orders.updatePayment(checkoutId, OrderStatus.PAID, 9000, "eur", "pi_test")
         var calls = 0
         val carrier = fakeCarrier { request ->
             calls++
@@ -44,9 +46,9 @@ class PaidOrderShipmentBookingServiceTest {
         service.bookPaidOrder(checkoutId)
 
         assertEquals(1, calls)
-        val booking = orders.shipmentBookings(checkoutId).single().jsonObject
-        assertEquals("BOOKED", booking.getValue("status").jsonPrimitive.content)
-        assertEquals("794644790132", booking.getValue("masterTrackingNumber").jsonPrimitive.content)
+        val booking = orders.findShipmentBookings(checkoutId).single()
+        assertEquals("BOOKED", booking.status)
+        assertEquals("794644790132", booking.masterTrackingNumber)
     }
 
     @Test
@@ -54,10 +56,10 @@ class PaidOrderShipmentBookingServiceTest {
         val orders = InMemoryOrderRepository()
         val checkoutId = "cs_test_no_live_booking"
         orders.create(checkoutId, null, snapshot())
-        orders.updatePayment(checkoutId, "PAID", 9000, "eur", "pi_test")
+        orders.updatePayment(checkoutId, OrderStatus.PAID, 9000, "eur", "pi_test")
         val carrier = fakeCarrier { error("Must not book") }
         PaidOrderShipmentBookingService(orders, mapper(), carrier) { "OFFLINE" }.bookPaidOrder(checkoutId)
-        assertTrue(orders.shipmentBookings(checkoutId).isEmpty())
+        assertTrue(orders.findShipmentBookings(checkoutId).isEmpty())
     }
 
     @Test
@@ -65,15 +67,15 @@ class PaidOrderShipmentBookingServiceTest {
         val orders = InMemoryOrderRepository()
         val checkoutId = "cs_test_bad_weight"
         orders.create(checkoutId, null, snapshot())
-        orders.updatePayment(checkoutId, "PAID", 9000, "eur", "pi_test")
+        orders.updatePayment(checkoutId, OrderStatus.PAID, 9000, "eur", "pi_test")
         var calls = 0
         val carrier = fakeCarrier { calls++; error("Must not book impossible package") }
         PaidOrderShipmentBookingService(orders, mapper(validateWeight = true, grossWeight = "8.2"), carrier) { "SANDBOX" }
             .bookPaidOrder(checkoutId)
         assertEquals(0, calls)
-        val review = orders.shipmentBookings(checkoutId).single().jsonObject
-        assertEquals("preflight", review.getValue("originKey").jsonPrimitive.content)
-        assertEquals("NEEDS_REVIEW", review.getValue("status").jsonPrimitive.content)
+        val review = orders.findShipmentBookings(checkoutId).single()
+        assertEquals("preflight", review.originKey)
+        assertEquals("NEEDS_REVIEW", review.status)
     }
 
     private fun mapper(validateWeight: Boolean = false, grossWeight: String = "8.6") = ProductShipmentRequestMapper(object : ProductDataAccess {
@@ -93,24 +95,17 @@ class PaidOrderShipmentBookingServiceTest {
         override fun createShipment(request: ShipmentRequest) = create(request)
     }
 
-    private fun snapshot() = buildJsonObject {
-        put("cartId", UUID.randomUUID().toString())
-        put("cartUpdatedAt", "2026-11-16T12:00:00")
-        put("customerFirstName", "Test Customer")
-        put("customerPhone", "+351910000000")
-        put("currency", "eur")
-        put("shipping", buildJsonObject {
-            put("originServiceTypes", buildJsonArray { add("FEDEX_PRIORITY") })
-        })
-        put("deliveryAddress", buildJsonObject {
-            put("addressLine1", "1 Test Street"); put("townOrCity", "Lisbon")
-            put("postcode", "1000-001"); put("country", "PT")
-        })
-        put("cartProducts", buildJsonArray { add(buildJsonObject {
-            put("productId", 9091); put("squareMeters", 0.5); put("amountBoxes", 1)
-            put("totalPricePerProduct", "90.00"); put("isSample", false)
-        }) })
-    }
+    private fun snapshot() = OrderSnapshot(
+        cartId = UUID.randomUUID().toString(),
+        cartUpdatedAt = "2026-11-16T12:00:00",
+        customerFirstName = "Test Customer",
+        customerPhone = "+351910000000",
+        currency = "eur",
+        shipping = OrderShipping(BigDecimal("0.00"), "eur", originServiceTypes = listOf("FEDEX_PRIORITY")),
+        deliveryAddress = OrderAddress(addressLine1 = "1 Test Street", townOrCity = "Lisbon",
+            postcode = "1000-001", country = "PT"),
+        cartProducts = listOf(OrderCartProduct(9091, false, BigDecimal("90.00"), 0.5, 1))
+    )
 
     private val productJson = """
         {"supplier":{"name":"Test Supplier","contact_name":"Supplier Contact","phone":"+351911111111",

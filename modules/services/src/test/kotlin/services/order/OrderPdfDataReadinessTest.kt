@@ -146,7 +146,7 @@ class OrderPdfDataReadinessTest {
         assertTrue(data.parties.shipFrom.addressLines.none { it != it.trim() || it.contains('\n') || it.contains('\r') })
         val pdf = OrderPdfData.Invoice(data).generate()
         assertTrue(pdf.size > 1000)
-        val output = Path.of("test", "services", "order", "generated-pdfs","oneProductOrder", "invoice-test.pdf")
+        val output = Path.of("build", "generated-pdfs", "oneProductOrder", "invoice-test.pdf")
         Files.createDirectories(output.parent)
         Files.write(output, pdf)
         assertTrue(Files.size(output) == pdf.size.toLong())
@@ -221,7 +221,7 @@ class OrderPdfDataReadinessTest {
 /** Shared artifact check used by the PDF suite and by each client journey scenario. */
 internal fun generateFourPdfs(multi: OrderSUT) {
         val input = Json.parseToJsonElement(
-            Files.readString(Path.of("test", "services", "order", "fixtures", "fulfilment-test.json"))
+            Files.readString(Path.of("src/test/kotlin/services/order/fixtures/fulfilment-test.json"))
         ).jsonObject
         val date = LocalDate.now().toString()
         val original = OrderInvoicePreview(multi.catalogue).build(
@@ -262,7 +262,7 @@ internal fun generateFourPdfs(multi: OrderSUT) {
                 data.totals.currency
             )
         )
-        val output = Path.of("test", "services", "order", "generated-pdfs", multi.scenarioName)
+        val output = Path.of("build", "generated-pdfs", multi.scenarioName)
         Files.createDirectories(output)
         val documents = mapOf(
             "invoice.pdf" to OrderPdfData.Invoice(data).generate(),

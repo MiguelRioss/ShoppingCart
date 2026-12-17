@@ -1,6 +1,7 @@
 package http.admin
 
 import db.OrderRepository
+import dto.order.toJson
 import http.AuthenticatedRequest
 import http.HttpResponse
 import http.RequestWithAuthHandler
@@ -18,9 +19,20 @@ class GetOrdersHandler(
         if (request.user.id !in adminUserIds) return HttpResponse(403, "{\"message\":\"Administrator access required\"}")
         return try {
             val enriched = orders.listAll().map { order ->
-                val checkoutId = (order["checkoutSessionId"] as? JsonPrimitive)?.contentOrNull
-                if (checkoutId == null) order
-                else JsonObject(order + ("shipmentBookings" to orders.shipmentBookings(checkoutId)))
+                buildJsonObject {
+                    put("id", order.id)
+                    put("checkoutSessionId", order.checkoutSessionId)
+                    put("userId", order.userId?.toString()?.let(::JsonPrimitive) ?: JsonNull)
+                    put("status", order.status.name)
+                    put("createdAt", order.createdAt.toString())
+                    put("customerEmail", order.snapshot.customerEmail?.let(::JsonPrimitive) ?: JsonNull)
+                    put("total", order.snapshot.total?.toPlainString()?.let(::JsonPrimitive) ?: JsonNull)
+                    put("currency", order.snapshot.currency?.let(::JsonPrimitive) ?: JsonNull)
+                    put("amountPaidMinor", order.amountPaidMinor?.let(::JsonPrimitive) ?: JsonNull)
+                    put("paidCurrency", order.paidCurrency?.let(::JsonPrimitive) ?: JsonNull)
+                    put("items", order.snapshot.toJson()["items"] ?: JsonArray(emptyList()))
+                    put("shipmentBookings", JsonArray(orders.findShipmentBookings(order.checkoutSessionId).map { it.toJson() }))
+                }
             }
             HttpResponse(200, buildJsonObject { put("orders", JsonArray(enriched)) }.toString())
         } catch (_: Exception) {

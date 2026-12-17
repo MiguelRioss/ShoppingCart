@@ -1,5 +1,8 @@
 package services.order
 
+import domain.order.*
+import dto.order.toJson
+
 import domain.client.ClientContact
 import domain.client.PrivateClient
 
@@ -31,7 +34,7 @@ internal class OrderSUT private constructor(
     val manager: OrderManager,
     val catalogue: ProductDataAccess
 ) {
-    val order: JsonObject get() = requireNotNull(orders.findForEmail(id))
+    val order: JsonObject get() = requireNotNull(orders.find(id)).toJson()
 
     fun labelledInvoicePdf(): ByteArray {
         val documents = OrderInvoicePreview(catalogue).build(
@@ -121,30 +124,24 @@ internal class OrderSUT private constructor(
                     imageUrl = it.product.value("image"), generalLeadTime = it.leadTime) }, null
             )
             if (paid) {
-                orders.updatePayment(id, "PAID", total.multiply(BigDecimal(100)).longValueExact(), "eur", null)
+                orders.updatePayment(id, OrderStatus.PAID, total.multiply(BigDecimal(100)).longValueExact(), "eur", null)
                 val originCount = snapshotOriginCount(orders, id)
                 repeat(originCount) { index ->
                     val originKey = "origin-${index + 1}"
                     orders.claimShipmentBooking(id, originKey)
-                    orders.completeShipmentBooking(id, originKey, kotlinx.serialization.json.buildJsonObject {
-                        put("provider", kotlinx.serialization.json.JsonPrimitive("FEDEX"))
-                        put("masterTrackingNumber", kotlinx.serialization.json.JsonPrimitive("TEST-AWB-$id-${index + 1}"))
-                        put("packages", kotlinx.serialization.json.buildJsonArray {
-                            add(kotlinx.serialization.json.buildJsonObject {
-                                put("trackingNumber", kotlinx.serialization.json.JsonPrimitive("TEST-TRACKING-$id-${index + 1}"))
-                            })
-                        })
-                    })
+                    orders.completeShipmentBooking(id, originKey, ShipmentBookingDetails(
+                        provider = "FEDEX",
+                        masterTrackingNumber = "TEST-AWB-$id-${index + 1}",
+                        packages = listOf(ShipmentBookingPackage(trackingNumber = "TEST-TRACKING-$id-${index + 1}"))
+                    ))
                 }
             }
             return OrderSUT(scenarioName, id, orders, manager, catalogue)
         }
 
         private fun snapshotOriginCount(orders: InMemoryOrderRepository, checkoutId: String): Int {
-            val snapshot = requireNotNull(orders.snapshotForCheckout(checkoutId))
-            val services = (snapshot["shipping"] as? kotlinx.serialization.json.JsonObject)
-                ?.get("originServiceTypes") as? kotlinx.serialization.json.JsonArray
-            return services?.size ?: 1
+            val snapshot = requireNotNull(orders.findByCheckout(checkoutId)).snapshot
+            return snapshot.shipping?.originServiceTypes?.size ?: 1
         }
     }
 }

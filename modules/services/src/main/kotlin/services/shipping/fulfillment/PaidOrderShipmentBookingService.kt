@@ -2,6 +2,9 @@ package services.shipping.fulfillment
 
 import config.Environment
 import db.OrderRepository
+import domain.order.ShipmentBookingDetails
+import domain.order.ShipmentBookingPackage
+import domain.order.ShipmentBookingDocument
 import domain.order.OrderFulfillment
 import domain.shipment.ShipmentAddress
 import domain.shipment.ShipmentContact
@@ -11,7 +14,7 @@ import java.time.LocalDate
 import java.util.Base64
 import java.util.logging.Level
 import java.util.logging.Logger
-import kotlinx.serialization.json.*
+import kotlinx.serialization.json.Json
 import shipment.core.ShippingProvider
 import services.shipping.AccountRoutingShippingProvider
 import services.shipping.ProductShipmentRequestMapper
@@ -94,27 +97,23 @@ class PaidOrderShipmentBookingService(
             try {
                 val shipment = (carrier as? AccountRoutingShippingProvider)?.prepareShipping(shipmentRequest, shippingDate)
                     ?: carrier.prepareShipping(shipmentRequest)
-                val booking = buildJsonObject {
-                    put("provider", shipment.provider.name)
-                    put("shipmentId", shipment.shipmentId)
-                    put("masterTrackingNumber", shipment.masterTrackingNumber)
-                    put("serviceType", shipment.serviceType)
-                    put("shipDate", shipment.shipDate)
-                    put("requestedShippingDate", shippingDate.toString())
-                    put("packages", JsonArray(shipment.packages.map { pkg -> buildJsonObject {
-                        put("sequenceNumber", pkg.sequenceNumber)
-                        put("trackingNumber", pkg.trackingNumber)
-                    } }))
-                    put("documents", JsonArray(shipment.documents.map { document -> buildJsonObject {
-                        put("type", document.type.name)
-                        put("format", document.format)
-                        document.url?.let { put("url", it) }
-                        document.content?.takeIf { it.isNotEmpty() }?.let { bytes ->
-                            put("contentBase64", Base64.getEncoder().encodeToString(bytes))
-                        }
-                    } }))
-                    put("alerts", JsonArray(shipment.alerts.map { JsonPrimitive(it.toString()) }))
-                }
+                val booking = ShipmentBookingDetails(
+                    provider = shipment.provider.name,
+                    shipmentId = shipment.shipmentId,
+                    masterTrackingNumber = shipment.masterTrackingNumber,
+                    serviceType = shipment.serviceType,
+                    shipDate = shipment.shipDate,
+                    requestedShippingDate = shippingDate.toString(),
+                    packages = shipment.packages.map { ShipmentBookingPackage(it.sequenceNumber, it.trackingNumber) },
+                    documents = shipment.documents.map {
+                        ShipmentBookingDocument(
+                            it.type.name, it.format, it.url,
+                            it.content?.takeIf { bytes -> bytes.isNotEmpty() }
+                                ?.let { bytes -> Base64.getEncoder().encodeToString(bytes) }
+                        )
+                    },
+                    alerts = shipment.alerts.map { it.toString() }
+                )
                 orders.completeShipmentBooking(checkoutId, originKey, booking)
             } catch (error: Exception) {
                 // A timeout can happen after FedEx creates the shipment. Never auto-book a second label.

@@ -1,6 +1,8 @@
 package services.order
 
 import db.OrderRepository
+import domain.order.OrderStatus
+import dto.order.toJson
 import kotlinx.serialization.json.contentOrNull
 import domain.cart.ShoppingCart
 import domain.checkout.CheckoutLineItem
@@ -34,10 +36,9 @@ class OrderManager(
         OrderPdfData.PackingList(orderDocuments(orderId, paidSnapshot, shippingDate, requireAwb = true)).generate()
 
     fun supplierContact(orderId: String): Pair<String, String> {
-        val snapshot = orderRepository.findForEmail(orderId)?.get("snapshot") as? JsonObject
+        val snapshot = orderRepository.find(orderId)?.snapshot
             ?: throw IllegalArgumentException("Order not found: $orderId")
-        val productId = (snapshot["items"] as? JsonArray)?.firstOrNull()?.jsonObject?.get("productId")
-            ?.let { (it as? JsonPrimitive)?.contentOrNull?.toLongOrNull() }
+        val productId = snapshot.items.firstOrNull { it.productId != 0L }?.productId
             ?: throw IllegalArgumentException("Order products are missing")
         val product = products.getProductDetailsById(productId)?.let { Json.parseToJsonElement(it).jsonObject }
             ?: throw IllegalArgumentException("Product not found: $productId")
@@ -56,26 +57,18 @@ class OrderManager(
         shippingDate: LocalDate? = null,
         requireAwb: Boolean = false
     ): DeFerrantiOrderDocuments {
-        val order = orderRepository.findForEmail(orderId)
+        val order = orderRepository.find(orderId)
             ?: throw IllegalArgumentException("Order not found: $orderId")
-        require((order["status"] as? JsonPrimitive)?.content == "PAID") { "Order documents require a paid order" }
-        val snapshot = snapshotOverride ?: order["snapshot"] as? JsonObject
-            ?: throw IllegalArgumentException("Order snapshot is missing")
-        val checkoutId = (order["checkoutSessionId"] as? JsonPrimitive)?.contentOrNull
-            ?: throw IllegalArgumentException("Order checkout session is missing")
-        val bookings = orderRepository.shipmentBookings(checkoutId).mapNotNull { it as? JsonObject }
-        if (requireAwb) require(bookings.isNotEmpty() && bookings.all { booking ->
-            val details = booking["booking"] as? JsonObject ?: booking
-            (booking["status"] as? JsonPrimitive)?.contentOrNull == "BOOKED" &&
-                !(details["masterTrackingNumber"] as? JsonPrimitive)?.contentOrNull.isNullOrBlank()
+        require(order.status == OrderStatus.PAID) { "Order documents require a paid order" }
+        val snapshot = snapshotOverride ?: order.snapshot.toJson()
+        val bookings = orderRepository.findShipmentBookings(order.checkoutSessionId)
+        if (requireAwb) require(bookings.isNotEmpty() && bookings.all {
+            it.status == "BOOKED" && !it.masterTrackingNumber.isNullOrBlank()
         }) { "FedEx AWB is required before generating fulfilment documents" }
-        val bookingDetails = bookings.map { it["booking"] as? JsonObject ?: it }
-        val awb = bookingDetails.mapNotNull { (it["masterTrackingNumber"] as? JsonPrimitive)?.contentOrNull }.distinct().joinToString(", ")
-        val trackingNumbers = bookingDetails.flatMap { details ->
-            (details["packages"] as? JsonArray).orEmpty().mapNotNull { packageInfo ->
-                ((packageInfo as? JsonObject)?.get("trackingNumber") as? JsonPrimitive)?.contentOrNull
-            }
-        }.distinct().ifEmpty { bookingDetails.mapNotNull { (it["masterTrackingNumber"] as? JsonPrimitive)?.contentOrNull } }.joinToString(", ")
+        val awbs = bookings.mapNotNull { it.masterTrackingNumber }.distinct()
+        val awb = awbs.joinToString(", ")
+        val trackingNumbers = bookings.flatMap { it.details?.packages.orEmpty() }
+            .mapNotNull { it.trackingNumber }.distinct().ifEmpty { awbs }.joinToString(", ")
         return OrderInvoicePreview(products).build(
             orderId,
             snapshot,
@@ -90,19 +83,15 @@ class OrderManager(
     fun invoiceNumber(orderId: String): String = orderRepository.invoiceNumberForOrder(orderId)
     fun purchaseOrderNumber(orderId: String): String = "PO-$orderId"
     fun invoiceIssuer(orderId: String): DocumentParty {
-        val snapshot = orderRepository.findForEmail(orderId)?.get("snapshot") as? JsonObject
+        val snapshot = orderRepository.find(orderId)?.snapshot
             ?: throw IllegalArgumentException("Order not found: $orderId")
-        val destination = snapshot["deliveryAddress"] as? JsonObject
-        val account = (snapshot["invoiceIssuerAccount"] as? JsonPrimitive)?.contentOrNull
-            ?: (destination?.get("country") as? JsonPrimitive)?.contentOrNull?.let { country ->
-                if (country == "GB") "UK" else "PT"
-            }
+        val account = snapshot.invoiceIssuerAccount
             ?: throw IllegalArgumentException("Invoice issuer account is missing for order $orderId")
         return InvoiceIssuers.forAccount(account)
     }
     fun importerOfRecord(orderId: String): DocumentParty = invoiceIssuer(orderId)
     fun despatchEstimate(orderId: String, snapshotOverride: JsonObject? = null): String? {
-        val snapshot = snapshotOverride ?: orderRepository.findForEmail(orderId)?.get("snapshot") as? JsonObject
+        val snapshot = snapshotOverride ?: orderRepository.find(orderId)?.snapshot?.toJson()
             ?: throw IllegalArgumentException("Order not found: $orderId")
         val items = (snapshot["items"] as? JsonArray).orEmpty().map { it.jsonObject }
             .filter { (it["productId"] as? JsonPrimitive)?.content != "0" }
@@ -142,17 +131,10 @@ class OrderManager(
         productLineItems: List<CheckoutLineItem>,
         shippingCharge: CheckoutShippingCharge?
     ) {
-        val snapshot = orderSnapshot(request, cart, productLineItems, shippingCharge)
-        val issuerAccount = if (request.deliveryAddress?.country == "GB") "UK" else "PT"
         orderRepository.create(
             checkoutId,
             request.client?.contact?.userId,
-            JsonObject(snapshot + mapOf(
-                "taxAmount" to JsonPrimitive("0.00"),
-                "taxCurrency" to JsonPrimitive("eur"),
-                "taxCalculation" to JsonPrimitive("temporary_zero"),
-                "invoiceIssuerAccount" to JsonPrimitive(issuerAccount)
-            ))
+            orderSnapshot(request, cart, productLineItems, shippingCharge)
         )
     }
 }

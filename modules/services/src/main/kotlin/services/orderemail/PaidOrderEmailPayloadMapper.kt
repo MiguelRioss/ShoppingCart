@@ -1,6 +1,8 @@
 package services.orderemail
 
 import db.OrderRepository
+import domain.order.OrderStatus
+import dto.order.toJson
 import java.util.Base64
 import java.util.Currency
 import kotlinx.serialization.json.*
@@ -19,21 +21,20 @@ class PaidOrderEmailPayloadMapper(
         documentTypes: Set<String> = setOf("invoice", "purchase-order", "packing-list", "delivery-note"),
         shippingDate: LocalDate? = null
     ): JsonObject {
-        val order = orders.findByCheckoutForEmail(checkoutId)
+        val order = orders.findByCheckout(checkoutId)
             ?: throw IllegalArgumentException("Order not found for checkout $checkoutId")
-        require(order.text("status") == "PAID") { "Client journey requires a paid order" }
-        val id = order.text("id") ?: missing("order.id")
-        order.text("checkoutSessionId") ?: missing("order.checkoutSessionId")
-        order.text("paidAt") ?: missing("order.paidAt")
-        val snapshot = order["snapshot"] as? JsonObject ?: missing("order.snapshot")
-        val currency = snapshot.text("currency")?.uppercase() ?: missing("order.snapshot.currency")
+        require(order.status == OrderStatus.PAID) { "Client journey requires a paid order" }
+        val id = order.id
+        order.paidAt ?: missing("order.paidAt")
+        val snapshot = order.snapshot.toJson()
+        val currency = order.snapshot.currency?.uppercase() ?: missing("order.snapshot.currency")
         val digits = runCatching { Currency.getInstance(currency).defaultFractionDigits }.getOrNull()
             ?.takeIf { it >= 0 } ?: missing("order.snapshot.currency")
-        val total = snapshot.text("total")?.toBigDecimalOrNull() ?: missing("order.snapshot.total")
-        val paid = order.text("amountPaidMinor")?.toLongOrNull() ?: missing("order.amountPaidMinor")
+        val total = order.snapshot.total ?: missing("order.snapshot.total")
+        val paid = order.amountPaidMinor ?: missing("order.amountPaidMinor")
         val subtotalMinor = total.movePointRight(digits).longValueExact()
         require(paid >= subtotalMinor) { "Paid amount is less than order total" }
-        require(order.text("paidCurrency")?.uppercase() == currency) { "Paid currency does not match order" }
+        require(order.paidCurrency?.uppercase() == currency) { "Paid currency does not match order" }
         val paidSnapshot = orderManager.withProductLeadTimes(paidSnapshot(snapshot, paid, subtotalMinor, digits))
         val email = paidSnapshot.text("customerEmail") ?: missing("order.snapshot.customerEmail")
         require(Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$").matches(email)) { "Invalid customer email" }
@@ -60,23 +61,16 @@ class PaidOrderEmailPayloadMapper(
         val number = orderManager.invoiceNumber(id)
         val orderManagerPo = "PO-$id"
         val pdfs = pdfGenerator.generate(id, paidSnapshot, documentTypes, shippingDate)
-        val shipmentBookings = orders.shipmentBookings(checkoutId).mapNotNull { it as? JsonObject }
-        val awb = shipmentBookings.mapNotNull { entry ->
-            if (entry.text("status") != "BOOKED") return@mapNotNull null
-            (entry["booking"] as? JsonObject)?.text("masterTrackingNumber")
-        }.distinct().joinToString(", ")
-        val trackingNumbers = shipmentBookings.flatMap { entry ->
-            if (entry.text("status") != "BOOKED") return@flatMap emptyList()
-            val booking = entry["booking"] as? JsonObject ?: return@flatMap emptyList()
-            (booking["packages"] as? JsonArray).orEmpty().mapNotNull { packageInfo ->
-                (packageInfo as? JsonObject)?.text("trackingNumber")
-            }
-        }.distinct().ifEmpty { awb.takeIf(String::isNotBlank)?.let(::listOf).orEmpty() }.joinToString(", ")
+        val bookings = orders.findShipmentBookings(checkoutId).filter { it.status == "BOOKED" }
+        val awbs = bookings.mapNotNull { it.masterTrackingNumber }.distinct()
+        val awb = awbs.joinToString(", ")
+        val trackingNumbers = bookings.flatMap { it.details?.packages.orEmpty() }
+            .mapNotNull { it.trackingNumber }.distinct().ifEmpty { awbs }.joinToString(", ")
         return buildJsonObject {
             put("schemaVersion", 1)
             put("eventId", "paid:$id")
             put("idempotencyKey", "order:$id:start-client-journey")
-            put("order", JsonObject(order + mapOf(
+            put("order", JsonObject(order.toJson() + mapOf(
                 "invoiceNumber" to JsonPrimitive(number),
                 "purchaseOrderNumber" to JsonPrimitive(orderManagerPo),
                 "snapshot" to paidSnapshot
@@ -132,10 +126,9 @@ class PaidOrderEmailPayloadMapper(
         documentTypes: Set<String>,
         shippingDate: LocalDate? = null
     ): JsonObject {
-        val order = orders.findForEmail(orderId)
+        val order = orders.find(orderId)
             ?: throw IllegalArgumentException("Order not found: $orderId")
-        val checkoutId = order.text("checkoutSessionId") ?: missing("order.checkoutSessionId")
-        return fromPaidCheckout(checkoutId, documentTypes, shippingDate)
+        return fromPaidCheckout(order.checkoutSessionId, documentTypes, shippingDate)
     }
 
     internal fun paidSnapshot(snapshot: JsonObject, paidMinor: Long, subtotalMinor: Long, digits: Int): JsonObject {

@@ -18,6 +18,10 @@ dependencies {
     testImplementation("io.github.cdimascio:dotenv-kotlin:6.5.1")
 }
 
+tasks.named<Test>("test") {
+    exclude("**/FedExSandboxShipmentIntegrationTest.class")
+}
+
 tasks.register<Test>("fedexSandboxShipmentTest") {
     description = "Creates one real FedEx sandbox shipment and verifies its returned PDF label."
     group = "verification"

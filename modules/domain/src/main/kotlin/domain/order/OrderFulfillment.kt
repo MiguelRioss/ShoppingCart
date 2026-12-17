@@ -17,6 +17,9 @@ data class OrderFulfillment(
 data class OrderShipmentBooking(
     val originKey: String,
     val status: String,
-    val requestedShippingDate: LocalDate?,
-    val masterTrackingNumber: String?
-)
+    val details: ShipmentBookingDetails? = null,
+    val reason: String? = null
+) {
+    val requestedShippingDate: LocalDate? get() = details?.requestedShippingDate?.let(LocalDate::parse)
+    val masterTrackingNumber: String? get() = details?.masterTrackingNumber
+}
